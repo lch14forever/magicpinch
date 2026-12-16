@@ -49,6 +49,7 @@ if args.contains("--list-devices") {
         print("id=\(d.id) family=\(d.family) builtIn=\(d.builtIn) "
               + "surface=\(d.widthMM)x\(d.heightMM)mm magicMouse=\(d.isMagicMouse)")
     }
+    print("mouse battery: " + (MouseBattery.percent().map { "\($0)%" } ?? "not reported"))
     exit(0)
 }
 
@@ -160,6 +161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let mouse = devices.connectedCount > 0 ? "Magic Mouse connected" : "No Magic Mouse found"
         menu.addItem(disabled(mouse))
+        if devices.connectedCount > 0, let percent = MouseBattery.percent() {
+            let battery = disabled("Battery: \(percent)%" + (percent <= 15 ? " — charge soon" : ""))
+            battery.image = NSImage(systemSymbolName: MouseBattery.symbolName(for: percent),
+                                    accessibilityDescription: nil)
+            menu.addItem(battery)
+        }
         if !MT.available {
             menu.addItem(disabled("Multitouch framework unavailable"))
         }
