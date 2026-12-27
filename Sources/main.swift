@@ -1,15 +1,22 @@
 import AppKit
 import ApplicationServices
 import ServiceManagement
+import os
 
 let args = CommandLine.arguments
 let debugEnabled = args.contains("--debug")
 
+private let logger = Logger(subsystem: "local.magicpinch", category: "app")
+
+/// Goes to the system log always (see README), and to stderr with --debug.
 func debugLog(_ message: @autoclosure () -> String) {
+    let text = message()
+    logger.notice("\(text, privacy: .public)")
     guard debugEnabled else { return }
-    FileHandle.standardError.write((message() + "\n").data(using: .utf8)!)
+    FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
 }
 
+let logFrames = debugEnabled && args.contains("--frames")
 let recognizer = PinchRecognizer()
 
 /// Runs on the multitouch thread once per touch frame.
@@ -26,7 +33,7 @@ let contactCallback: MTContactCallback = { device, touches, count, _, _ in
                 x: Double(p.load(fromByteOffset: MT.offX, as: Float.self)),
                 y: Double(p.load(fromByteOffset: MT.offY, as: Float.self))))
         }
-        if debugEnabled && args.contains("--frames") {
+        if logFrames {
             debugLog("frame n=\(count) down=" + points.map {
                 String(format: "#%d(%.2f,%.2f)", $0.id, $0.x, $0.y)
             }.joined(separator: " "))
@@ -75,6 +82,7 @@ let scrollTapCallback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passUnretained(event)
     }
     let momentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0
+    if !momentum { AppDelegate.shared?.noteScroll() }
     return recognizer.shouldSwallowScroll(isMomentum: momentum)
         ? nil : Unmanaged.passUnretained(event)
 }
@@ -86,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var timer: Timer?
+    private var lastRestart = 0.0
     fileprivate var scrollTap: CFMachPort?
     private let defaults = UserDefaults.standard
     private let sensitivities: [(String, Double)] = [
@@ -129,6 +138,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         devices.rescan()
         if scrollTap == nil && AXIsProcessTrusted() { installScrollTap() }
+        updateIcon()
+    }
+
+    /// Watchdog. Scrolling on the mouse always produces touch frames, so a
+    /// scroll with none arriving means touch reporting has silently died
+    /// (it happens after some Bluetooth reconnects). Re-attach, at most once
+    /// every few seconds since a trackpad scroll looks the same from here.
+    fileprivate func noteScroll() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard devices.connectedCount > 0, now - lastRestart > 5,
+              recognizer.secondsSinceLastFrame > 1.5 else { return }
+        lastRestart = now
+        DispatchQueue.main.async { [weak self] in
+            debugLog("scroll without touch frames; re-attaching")
+            devices.restart()
+            self?.updateIcon()
+        }
+    }
+
+    @objc private func reconnect() {
+        debugLog("manual reconnect")
+        devices.restart()
         updateIcon()
     }
 
@@ -193,6 +224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = item("Launch at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+
+        menu.addItem(item("Reconnect Mouse", #selector(reconnect)))
 
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit MagicPinch",

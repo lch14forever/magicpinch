@@ -51,6 +51,7 @@ final class PinchRecognizer {
     private var startCenter = CGPoint.zero
     private var lastSpread = 0.0
     private var momentumBlockUntil = 0.0
+    private var lastFrame = ProcessInfo.processInfo.systemUptime
     private var surfaces: [MTDeviceRef: (w: Double, h: Double)] = [:]
 
     private var _enabled = true
@@ -85,8 +86,14 @@ final class PinchRecognizer {
         state = .idle
     }
 
+    /// Seconds since the mouse last delivered a touch frame.
+    var secondsSinceLastFrame: Double {
+        lock.withLock { ProcessInfo.processInfo.systemUptime - lastFrame }
+    }
+
     func process(device: MTDeviceRef, touches: [TouchPoint]) {
         lock.lock(); defer { lock.unlock() }
+        lastFrame = ProcessInfo.processInfo.systemUptime
         guard _enabled, touches.count == 2 else { finish(); return }
 
         let surface = surfaces[device] ?? (52, 90)

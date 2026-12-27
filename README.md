@@ -45,6 +45,13 @@ $BIN --list-devices     # multitouch devices and which count as a Magic Mouse
 $BIN --selftest         # checks the synthesized event is read as a magnify
 ```
 
+Device attach/restart and pinch begin/end are always written to the system
+log, which helps when pinching stops working:
+
+```bash
+log show --last 1h --predicate 'subsystem == "local.magicpinch"'
+```
+
 Launch with `--debug` to log pinch begin/end to stderr, and add `--frames` to
 log every touch frame:
 

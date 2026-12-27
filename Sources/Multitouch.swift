@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 
 // Thin runtime binding to Apple's private MultitouchSupport framework, which
 // is the only way to see individual finger positions on a Magic Mouse.
@@ -31,6 +32,8 @@ enum MT {
         (@convention(c) (MTDeviceRef) -> Int32).self)
     static let isRunning = sym("MTDeviceIsRunning",
         (@convention(c) (MTDeviceRef) -> Bool).self)
+    static let getService = sym("MTDeviceGetService",
+        (@convention(c) (MTDeviceRef) -> io_service_t).self)
     static let isBuiltIn = sym("MTDeviceIsBuiltIn",
         (@convention(c) (MTDeviceRef) -> Bool).self)
     static let getFamilyID = sym("MTDeviceGetFamilyID",
@@ -57,6 +60,10 @@ enum MT {
 struct DeviceInfo {
     let ref: MTDeviceRef
     let id: UInt64
+    /// Identifies this particular connection. The device ID survives a
+    /// Bluetooth reconnect but the registry entry does not, so a changed key
+    /// means the old device ref is dead and touch reporting must be restarted.
+    let key: UInt64
     let family: Int32
     let builtIn: Bool
     let widthMM: Double
@@ -67,6 +74,11 @@ struct DeviceInfo {
         var id: UInt64 = 0
         _ = MT.getDeviceID?(ref, &id)
         self.id = id
+        var entry: UInt64 = 0
+        if let service = MT.getService?(ref), service != 0 {
+            IORegistryEntryGetRegistryEntryID(service, &entry)
+        }
+        key = entry != 0 ? entry : id
         var family: Int32 = -1
         _ = MT.getFamilyID?(ref, &family)
         self.family = family
@@ -112,7 +124,8 @@ final class DeviceManager {
     func rescan() {
         guard let (list, infos) = allDevices() else { return }
         let wanted = infos.filter { includeAllDevices || $0.isMagicMouse }
-        if Set(wanted.map(\.id)) == Set(running.keys) { return }
+        if Set(wanted.map(\.key)) == Set(running.keys) { return }
+        if !running.isEmpty { debugLog("device connection changed; re-attaching") }
 
         stopAll()
         for info in wanted {
@@ -120,11 +133,17 @@ final class DeviceManager {
                                   widthMM: info.widthMM, heightMM: info.heightMM)
             MT.registerCallback?(info.ref, callback)
             _ = MT.start?(info.ref, 0)
-            running[info.id] = info
+            running[info.key] = info
             debugLog("started device id=\(info.id) family=\(info.family) "
                      + "surface=\(info.widthMM)x\(info.heightMM)mm")
         }
         heldList = list
+    }
+
+    /// Drops every device and attaches again from scratch.
+    func restart() {
+        stopAll()
+        rescan()
     }
 
     func stopAll() {
